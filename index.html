@@ -194,12 +194,12 @@
     <label for="voiceChoice" style="width:100%;font-size:.9rem;color:#cbd5e1">Voice selection</label>
     <select id="voiceChoice" style="width:100%;padding:12px;border-radius:10px;font-size:16px;background:#e4e8f2;color:#152238"><option value="system">System default (recommended test)</option></select>
     <button id="audioBeepBtn">Test Sound (Beep)</button>
-    <button id="repairAudioBtn">Repair Audio</button>
+    <button id="repairAudioBtn">Repair Audio &amp; Test</button>
     <button id="motivationBtn">Motivation: On</button>
   </div>
 
 
-  <div id="voiceStatus" role="status" aria-live="polite" style="font-size:.9rem;color:#cbd5e1;margin:8px 0 12px">Exercise guidance updated • Tap Test Voice.</div>
+  <div id="voiceStatus" role="status" aria-live="polite" style="font-size:.9rem;color:#cbd5e1;margin:8px 0 12px">Audio check · Tap Test Voice. Repair Audio restores full voice volume and tests the system voice.</div>
 <div class="exercise-nav">
     <h3 id="exerciseListTitle">Morning exercise list</h3>
     <div class="exercise-list" id="exerciseList"></div>
@@ -270,7 +270,7 @@ try{
  if(saved!=null && saved!=='' && Number.isFinite(Number(saved))) voiceVolume=Math.min(100,Math.max(0,Number(saved)));
 }catch{}
 volumeControl.value=voiceVolume;
-function showVolume(){byId('volumeValue').textContent=voiceVolume+'%';}
+function showVolume(){byId('volumeValue').textContent=voiceVolume===0?'Muted (0%)':voiceVolume+'%';}
 showVolume();
 volumeControl.addEventListener('input',()=>{
  voiceVolume=Number(volumeControl.value);
@@ -598,9 +598,13 @@ function resetVoiceEngine(){
   activeUtterance=null;
   try{if('speechSynthesis' in window)speechSynthesis.cancel();}catch(e){}
 }
-function speak(message, opts={}){
+function speak(text, opts={}){
   if(opts.optional && (speechBusy || window.speechSynthesis?.speaking || window.speechSynthesis?.pending)) return;
-  if(!voiceOn || voiceVolume===0)return;
+  if(!voiceOn)return;
+  if(voiceVolume===0){
+    showVoiceStatus('Voice muted at 0%. Raise Voice volume or tap Repair Audio & Test.');
+    return;
+  }
   if(!('speechSynthesis' in window)||!('SpeechSynthesisUtterance' in window)){
     showVoiceStatus('Voice playback is unavailable in this browser.');return;
   }
@@ -608,8 +612,6 @@ function speak(message, opts={}){
   const synth=speechSynthesis,token=++speechToken;
   clearTimeout(speechRetryTimer);clearTimeout(voiceStatusTimer);clearTimeout(voiceQueueTimer);
   speechBusy=true;
-  const parts=message.match(/[^.!?]+[.!?]*/g)?.map(part=>part.trim()).filter(Boolean) || [message];
-  let partIndex=0;
   let candidates=voiceCandidates();
   if(!candidates.length){
     silentVoiceKeys.clear();
@@ -624,7 +626,6 @@ function speak(message, opts={}){
       return;
     }
     const v=candidates[attempt++],key=v?.voiceURI||'system';
-    const text=parts[partIndex];
     const u=new SpeechSynthesisUtterance(text);activeUtterance=u;
     if(v){u.voice=v;u.lang=v.lang;}
     u.rate=1;u.pitch=1;u.volume=voiceVolume/100;
@@ -634,6 +635,7 @@ function speak(message, opts={}){
     const fallback=(why)=>{
       if(token!==speechToken||finished)return;
       finished=true;clearTimeout(voiceStatusTimer);silentVoiceKeys.add(key);
+      preparePlayback(true);
       showVoiceStatus((v?.name||'System voice')+' '+why+' • trying another voice');
       if(synth.speaking||synth.pending){
         try{synth.cancel();}catch(e){}
@@ -654,12 +656,6 @@ function speak(message, opts={}){
       finished=true;workingVoiceKey=key==='system'?null:key;
       activeUtterance=null;
       clearTimeout(voiceStatusTimer);
-      if(++partIndex<parts.length){
-        // Reuse the voice that worked. A stage change invalidates this continuation.
-        attempt--;
-        voiceQueueTimer=setTimeout(tryCandidate,80);
-        return;
-      }
       speechBusy=false;
       showVoiceStatus('Voice completed • '+(v?.name||'System voice'));
     };
@@ -669,6 +665,7 @@ function speak(message, opts={}){
       voiceStatusTimer=setTimeout(()=>{
         if(token===speechToken&&!started&&!finished)fallback('did not start');
       },3000);
+      if(synth.paused)synth.resume();
       synth.speak(u);
     }catch(e){fallback('request failed');}
   }
@@ -679,13 +676,25 @@ function speak(message, opts={}){
     voiceQueueTimer=setTimeout(tryCandidate,250);
   }else tryCandidate();
 }
-document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState==='visible' && 'speechSynthesis' in window){
-    preparePlayback(true);
-    if(!activeUtterance && (speechSynthesis.speaking||speechSynthesis.pending))resetVoiceEngine();
-    silentVoiceKeys.clear();
-    showVoiceStatus('Audio session refreshed.');
+function refreshSpeech(){
+  if(!('speechSynthesis' in window))return;
+  preparePlayback(true);
+  silentVoiceKeys.clear();
+  if(!voiceOn)return;
+  unlockSpeech();
+  if(running && timeline[index]){
+    const item=timeline[index];
+    const cue=item.kind==='rest' ? item.cue : item.name;
+    speak(cue+'. '+remaining+' seconds remaining.');
+  }else if(!activeUtterance && (speechSynthesis.speaking || speechSynthesis.pending)){
+    resetVoiceEngine();
   }
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible')refreshSpeech();
+});
+if(window.addEventListener)window.addEventListener('pageshow',event=>{
+  if(event.persisted && document.visibilityState==='visible')refreshSpeech();
 });
 function totalDuration(){ return timeline.reduce((a,b)=>a+b.sec,0); }
 
@@ -810,7 +819,7 @@ function startPause(){
     if(sessionElapsed>=totalDuration()) restart(false);
     running=true;
     lockFinisher(true);
-    unlockSpeech();
+    if(voiceOn){preparePlayback(true);silentVoiceKeys.clear();unlockSpeech();}
     els.startPause.textContent='Pause';
     const item=timeline[index];
     speak(item.kind==='ready' ? names[routineKey]+' programme. Get ready.' : (remaining<item.sec?'Resuming. ':'')+(item.kind==='rest'?'Rest. '+item.cue:item.name+'. '+item.cue));
@@ -942,19 +951,23 @@ els.restart.addEventListener('click',()=>restart(true));
 els.voice.addEventListener('click',()=>{
   voiceOn=!voiceOn;
   els.voice.textContent=`Voice: ${voiceOn?'On':'Off'}`;
-  if(voiceOn){ unlockSpeech(); speak('Voice prompts on.'); }
+  if(voiceOn){ preparePlayback(true); silentVoiceKeys.clear(); unlockSpeech(); speak('Voice prompts on.'); }
   else if('speechSynthesis' in window){ resetVoiceEngine(); }
 });
 document.getElementById('voiceChoice').addEventListener('change',e=>{selectedVoiceKey=e.target.value;workingVoiceKey=null;silentVoiceKeys.clear();try{localStorage.setItem('shoulder-neck-preferred-voice',selectedVoiceKey);}catch(err){}showVoiceStatus('Selected: '+e.target.options[e.target.selectedIndex].text+'. Tap Test Voice.');});
 document.getElementById('audioBeepBtn').addEventListener('click',testAudioBeep);
-document.getElementById('repairAudioBtn').addEventListener('click',()=>{
-  resetVoiceEngine();silentVoiceKeys.clear();workingVoiceKey=null;
+byId('repairAudioBtn').addEventListener('click',()=>{
+  voiceVolume=100;
+  volumeControl.value='100';
+  showVolume();
+  selectedVoiceKey='system';
+  byId('voiceChoice').value='system';
   try{
-    if(navigator.audioSession){
-      navigator.audioSession.type='ambient';
-      setTimeout(()=>{preparePlayback();showVoiceStatus('Audio session reset. Tap Test Voice.');},0);
-    }else showVoiceStatus('Speech queue reset. Tap Test Voice.');
-  }catch(e){showVoiceStatus('Audio reset unavailable. Tap Test Voice.');}
+    localStorage.setItem('rehab-speech-volume','100');
+    localStorage.setItem('shoulder-neck-preferred-voice','system');
+  }catch{}
+  // Leave cancellation to speak so an idle engine starts in this tap.
+  runVoiceTest(true);
 });
 function runVoiceTest(basic=false){
   if(voiceVolume===0){showVoiceStatus('Voice volume is zero. Raise the slider, then tap Test Voice.');return;}
@@ -964,7 +977,7 @@ function runVoiceTest(basic=false){
   const saved=selectedVoiceKey;
   if(basic)selectedVoiceKey='system';
   unlockSpeech();
-  speak(basic?'Hello. This is a basic iPhone speech test.':'This is your voice volume check. While I am speaking, press the volume up button on the side of your iPhone until you can hear me comfortably. You can also try another voice in the voice selection menu.');
+  speak(basic?'Hello. This is a basic iPhone speech test. Voice guidance is on.':'This is your voice volume check. While I am speaking, press the volume up button on the side of your iPhone until you can hear me comfortably. You can also try another voice in the voice selection menu.');
   selectedVoiceKey=saved;
 }
 document.getElementById('simpleVoiceBtn').addEventListener('click',()=>runVoiceTest(true));
